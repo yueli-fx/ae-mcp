@@ -1,0 +1,12 @@
+/build/
+/dist/
+/flightdeck/
+.DS_Store
+.vs/
+*.user
+*.aex
+*.plugin/
+*.exe
+*.aep
+*.aepx
+/.idea/

@@ -30,9 +30,11 @@ Reply Host::preview(const Comp& c, const Json& args) {
 
     AEGP_FrameReceiptH receipt{};
     AE(render->AEGP_RenderAndCheckoutFrame(opts, nullptr, nullptr, &receipt));
+    if (!receipt) throw std::runtime_error("AE did not return a preview receipt.");
     Cleanup checkin{[&] { render->AEGP_CheckinFrame(receipt); }};
     AEGP_WorldH frame{};
     AE(render->AEGP_GetReceiptWorld(receipt, &frame));
+    if (!frame) throw std::runtime_error("AE did not return preview pixels.");
     A_long width{}, height{};
     A_u_long stride{};
     PF_Pixel8* first{};

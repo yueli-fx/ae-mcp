@@ -1,6 +1,7 @@
 #include "channel.hpp"
 #include "unicode.hpp"
 #include <CoreFoundation/CoreFoundation.h>
+#include <Carbon/Carbon.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -11,15 +12,23 @@
 #include <stdexcept>
 
 namespace aemcp {
-Text utf16(const std::string& s) {
-    if (s.find('\0') != std::string::npos) throw std::runtime_error("Text cannot contain NUL.");
-    auto value = CFStringCreateWithCString(nullptr, s.c_str(), kCFStringEncodingUTF8);
-    if (!value) throw std::runtime_error("Invalid UTF-8.");
+static Text decode(const char* s, CFStringEncoding encoding) {
+    auto value = CFStringCreateWithCString(nullptr, s, encoding);
+    if (!value) throw std::runtime_error("Cannot decode text using the specified encoding.");
     auto n = CFStringGetLength(value);
     Text result(n + 1, 0);
     CFStringGetCharacters(value, CFRangeMake(0, n), result.data());
     CFRelease(value);
     return result;
+}
+
+Text utf16(const std::string& s) {
+    if (s.find('\0') != std::string::npos) throw std::runtime_error("Text cannot contain NUL.");
+    return decode(s.c_str(), kCFStringEncodingUTF8);
+}
+
+std::string effectLabel(const char* s) {
+    return utf8(decode(s, GetApplicationTextEncoding()).data());
 }
 
 std::string utf8(const unsigned short* s) {

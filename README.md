@@ -2,7 +2,7 @@
 
 用支持 MCP 的客户端操作本机 After Effects。客户端启动 `ae-mcp`，AE 启动时加载原生插件。两者直接通信，使用者无需安装 YomiFX、Node.js、Python 或 Go。
 
-**当前版本** 服务端 0.4.0 配套原生插件 0.3.0。指定预览时间读取图层时，请同步更新服务端与 AE 插件并重启对应版本的 AE。先前版本已在 Windows AE 2020–2025 验证创作、改稿与渲染。macOS 原生 `.plugin` 及安装流程尚未在 Mac 上验证。
+**当前版本** 服务端 0.5.0 配套原生插件 0.4.0。更新时同步更换服务端和插件，并重启对应版本的 AE。Windows 实机覆盖 AE 2020–2025。AE 2026、macOS 原生 `.plugin` 和 Mac 安装流程尚未实机验证。
 
 ## Windows 快速开始
 
@@ -68,8 +68,13 @@ codex mcp add after-effects -- "$env:ProgramFiles\Yueli\YueliAEMCP\ae-mcp.exe" -
 | 默认 | `ae_layers`、`ae_preview` | 按合成读取图层、选择、位置、文字、时间与不透明度信息，返回带透明通道的 PNG |
 | 默认 | `ae_context` | 读取指定图层及选区的属性、边界、动画时段、父级和预合成来源。传入 `time` 可读取指定秒数的画面，不移动播放头 |
 | 默认 | `ae_preview_frames` | 一次请求获取 1–9 张按时间排列的 PNG、相邻帧的变化像素数和范围 |
+| 默认 | `ae_pick_layer` | 按合成像素和采样时间定位可见二维图层，返回图层 ID，不改变 AE 选区 |
+| 默认 | `ae_dependencies` | 双向追踪合成、预合成、素材和引用它们的图层，标出共享来源与离线素材 |
+| 默认 | `ae_effects` | 搜索已安装的效果，读取指定层上的效果和指定时间的参数值 |
+| 默认 | `ae_compare_frame` | 将改稿后的同一帧与记住的预览对比，返回新画面和变化区域 |
 | 加 `--allow-edits` | `ae_create_comp`、`ae_add_text` | 创建方形像素合成和原生点文字层 |
 | 加 `--allow-edits` | `ae_edit_layers` | 批量改名、文字、可见性、静态二维位置、不透明度与不透明度关键帧 |
+| 加 `--allow-edits --project-dir <绝对路径>` | `ae_checkpoint`、`ae_checkpoints`、`ae_restore_checkpoint` | 保存、列出工程版本，恢复到新的 AEP 副本 |
 | 再加 `--allow-scripts` | `ae_execute_script` | 允许任意 ExtendScript。它能访问 AE 有权操作的文件、其他工程与外部资源，只给可信客户端开启 |
 
 - 所有原生工具都直接使用 AEGP 接口。缺失的接口会报错，不会自动执行 JSX。
@@ -88,6 +93,24 @@ codex mcp add after-effects -- "$env:ProgramFiles\Yueli\YueliAEMCP\ae-mcp.exe" -
 2. 文字和形状层的 `sourceBounds` 是当前时刻图层内的边界。二维层另有 `compBounds`，按合成像素表示左、上、右、下，包围变换后的源矩形。它不含效果扩边，也不代表遮挡后的可见像素。每层的 `animation` 给出有关键帧或表达式的主要变换和源文字。`start`、`end` 是合成内首尾关键帧秒数，分离的位置按轴列出。文本超过 512 个 UTF-8 字节时标记 `textTruncated`。查看完整源文字用 `ae_layers`。`precomp` 层的 `sourceItemId` 可作为下次读取的 `compId`。
 3. 需要核对画面时，向 `ae_preview_frames` 提交 `project`、`compId` 和递增的 `times`，例如 `[0,0.5,1.5]`。`compWidth` 和 `compHeight` 是合成原始尺寸，`downsample` 是每个预览像素对应的合成像素边长。例如 1920 宽的合成预览为 960 宽时，倍率为 2。每张 PNG 对应一项 `frames`。从第二张开始，`changeFromPrevious.bounds` 按预览像素表示左、上、右、下边界，不含右边和下边。像素相同只说明两个采样时刻画面相同。
 4. `ae_edit_layers` 和 `ae_execute_script` 可传入上次 `ae_context` 返回的 `renderStamp` 作为 `ifRenderStamp`。如果 AE 已记录影响渲染的修改，写入会在执行前停止。重新读取目标，保留手动修改。渲染时间戳不代表选区、播放头、名称等全部状态。不要据此跳过图层身份核对。
+
+## 只改画面中选中的对象
+
+1. 用 `ae_preview` 读取 `project`、`compId` 指定的合成，传入 `time`（秒）和 `remember: true`。保留返回的 `renderStamp`、`downsample` 和 `referenceId`。
+2. 调用 `ae_pick_layer`，传入同一 `project`、`compId`、`time`，将预览的 `renderStamp` 原样作为 `ifRenderStamp`。`x`、`y` 是从零开始的合成像素坐标。点击缩放显示的预览时，先换算到 PNG 坐标，再乘以 `downsample` 并取整。
+   - `hit` 表示找到最上方有可见像素的二维层。透明镂空处可以点中下面的层。`empty` 表示没有命中。
+   - 遇到三维层、调整层、轨道遮罩、折叠变换、运动模糊或特殊混合模式等无法可靠判断的情况，会返回 `unsupported` 和原因。此时请让用户指定图层。工程已变更时应重新预览。
+3. 用 `ae_context` 传 `layerIds`、`time` 和 `includeUsage: true`，核对图层及其来源。用 `ae_dependencies` 追踪引用，结果按 `offset` 和 `limit` 分页，`sourceUses` 统计直接使用次数。不会解析表达式里的间接引用。若只想改一个共享预合成的实例，可让受信任的 Agent 用脚本复制预合成，再替换目标层的来源。
+4. 查找第三方效果时，给 `ae_effects` 传 `project` 和 `search`，可按显示名、分类或 `matchName` 查找。传 `project`、`compId` 和 `layerId` 可列出图层已用效果，再加从 1 开始的 `effectIndex` 和 `time` 查看参数。效果和参数均可分页。优先用 `matchName` 编写脚本。专用控件只返回可识别的元数据。安装清单不代表授权状态。
+5. 修改后用 `ae_compare_frame` 传入同一 `project`、`compId` 和预览返回的 `referenceId`。第一张 PNG 为改后画面，第二张用粉色标出变化。`frames[0].changeFromReference` 记录变化像素数和范围。每个服务进程只保留最近一次明确要求记住的画面，重启即失效。对比仅覆盖采样时刻。
+
+## 保留可恢复的版本
+
+给 MCP 客户端设置 `"args": ["--allow-edits", "--project-dir", "D:\\Yueli\\YueliAEMCP"]`。可用稳定的 `collection` 区分工作区，同一组版本的三种操作应传相同的值。
+
+- `ae_checkpoint` 需要当前工程地址 `project` 和 1–100 字的 `label`。插件将当前内容（包括未保存的修改）另存到 `Backups`，不改变当前工程路径或保存状态。外部素材仍引用原文件。
+- `ae_checkpoints` 按新到旧列出版本。调用 `ae_restore_checkpoint` 时传入版本 `id` 和当前 `project`。服务端核对文件大小和 SHA-256，在 `Projects` 下新建可编辑的 AEP，不覆盖原工程或版本文件。
+- 默认只恢复副本。经用户确认且当前工程没有未保存修改时，传 `openCopy: true` 才会让 AE 切换到副本。切换后重新读取工程和图层，不要复用旧画面或撤销记录。
 
 ## 排查与卸载
 

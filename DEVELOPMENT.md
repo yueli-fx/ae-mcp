@@ -25,6 +25,16 @@ cmd/ae-mcp ── internal/server ── Backend
 
 ## YomiFX 如何接入
 
+服务端 0.5.0 与插件 0.4.0 为改稿提供以下能力。
+
+- `ae_pick_layer` 按采样时间从上到下检查可见二维层。AV 层按合成变换反算源像素，文字与形状使用渲染区域。用实际渲染的 Alpha 和图层不透明度确认命中。无法独立解释的合成方式返回 `unsupported`。必须传入该帧的 `ifRenderStamp`。
+- AE 在 `AEGP_NewFromLayer` 时按当前时间确定裁剪范围。异时点选只在创建渲染选项的同步调用期间临时对齐合成时间，在正式渲染前恢复。要先取 `AEGP_GetReceiptWorld`，空层和画外层可能成功返回空世界，此时不得调用 `AEGP_GetRenderedRegion`。复验时让两层在不同时间交换位置，位移超过层宽，核对点选 ID、播放头、选区、保存状态和下一次原生撤销的对象。
+- `ae_context` 可请求 `includeUsage`。`ae_dependencies` 返回上下游来源图和直接使用次数，`ae_effects` 提供效果目录和已应用参数。按 `matchName` 定位效果，区分本地名称和脚本键，属性能随时间变化时才读取关键帧和表达式。系统编码转换在平台适配文件中处理，见 [AE SDK 本地化说明](https://ae-plugins.docsforadobe.dev/intro/localization/)。
+- Agent 通过 `ae_preview` 的 `remember` 记住一张画面，交给 `ae_compare_frame` 对比。自行保存图片的桌面客户端调用 `ae_preview_frames`，在 `times` 中包含引用时刻，传 `reference` 对象，其中包含 `project`、`compId`、`time`、`compWidth`、`compHeight`、`downsample` 和 `png`（原始 PNG 的 Base64）。核对几何信息和采样时间，匹配帧的 `changeFromReference` 与末尾额外返回的高亮 PNG 对应。其余图片按 `times` 排序。
+- 通过 `--allow-edits --project-dir <绝对路径>` 开启版本管理。插件用 `AEGP_SaveProjectToPath` 生成独立 AEP，服务端在备份目录保留元数据、大小和 SHA-256。恢复到新文件，切换前在 AE 主线程再核验目标工程和修改状态。打开后丢弃旧工程地址、撤销记录和画面引用。
+
+验收时准备含镂空形状、遮罩、文字、共享预合成的工程。在多个时间点点选并检查下层是否命中。只改一个预合成实例，核对另一个引用和相同采样时间的像素变化。查询已安装效果和应用实例，检查静态参数与关键帧求值。创建版本前后比较当前路径和修改标志。分别验收改动未保存时只恢复副本，以及保存后打开副本并核对原文件摘要。
+
 服务端 0.3.0 与原生插件 0.2.0 增加两条只读路径。`ae_context` 通过 SDK 按合成内的 ID 取图层，收集当前位置、文字、关键帧时间、表达式开关和预合成 ID。文字和形状的源矩形来自 `AEGP_GetLayerMaskedBounds`。对二维层，`AEGP_GetLayerToWorldXform` 把它投到合成坐标，取四角包围框。画面校验按合成尺寸与实际 `downsample` 区分原图像素和预览像素。`ae_preview_frames` 按顺序调用原生渲染，检查每帧的工程地址、合成、尺寸和渲染时间戳，禁止把不同渲染状态的帧拼在一起。透明像素的隐藏 RGB 不计为可见变化。相邻帧的差异不能作为改稿前后对比或审美结论。
 
 服务端 0.4.0 与原生插件 0.3.0 支持按预览帧时间读取 `ae_context`。预览和读层共用同一套合成时间转换。文字、边界、位置、不透明度、锚点、缩放、旋转和二维变换在 `sampleTime` 求值，`comp.time` 始终为实际播放头。显式时间没有得到宿主确认时，服务端返回错误并提示更新插件。

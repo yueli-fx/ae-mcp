@@ -72,6 +72,11 @@ class Host {
     Json describe(const Comp& comp);
     Json createComp(const Json& args);
     Json layers(const Comp& comp, const Json& args, bool focus);
+    Json pick(const Comp& comp, const Json& args);
+    Json dependencies(const Comp& comp, const Json& args, Json* focus = nullptr);
+    Json effectCatalog(const Json& args);
+    Json layerEffects(const Comp& comp, const Json& args);
+    Json checkpoint(const Json& args, const std::string& session, bool open);
     std::string renderStamp();
     Json addText(const Comp& comp, const Json& args);
     Json edit(const Comp& comp, const Json& args);
@@ -99,6 +104,8 @@ public:
     SUITE(Keyframe, 4, keys);
     SUITE(TextDocument, 1, text);
     SUITE(RenderOptions, 4, options);
+    SUITE(LayerRenderOptions, 2, layerOptions);
+    SUITE(Effect, 4, effects);
     SUITE(Render, 5, render);
     SUITE(World, 3, world);
 #undef SUITE

@@ -265,6 +265,11 @@ Json Host::layers(const Comp& c, const Json& args, bool focus) {
                     {"in", seconds(in)}, {"out", seconds(in) + seconds(duration)}};
         if (parent) row["parentId"] = layerID(parent);
         if (focus && (flags & AEGP_LayerFlag_SOLO)) row["solo"] = true;
+        if (focus && type != AEGP_ObjectType_CAMERA && type != AEGP_ObjectType_LIGHT) {
+            A_long effectCount{};
+            AE(effects->AEGP_GetLayerNumEffects(h, &effectCount));
+            if (effectCount) row["effectCount"] = effectCount;
+        }
         if (focus && type == AEGP_ObjectType_AV) {
             AEGP_ItemH sourceItem{};
             AE(layer->AEGP_GetLayerSourceItem(h, &sourceItem));
@@ -363,6 +368,7 @@ Json Host::layers(const Comp& c, const Json& args, bool focus) {
     }
     Json result = {{"comp", describe(c)}, {"selectedLayerIds", selectedIds}, {"layers", std::move(rows)}};
     if (focus) {
+        if (args.value("includeUsage", false)) dependencies(c, args, &result);
         result["sampleTime"] = seconds(at);
         result["missingLayerIds"] = std::move(missing);
         result["renderStamp"] = renderStamp();

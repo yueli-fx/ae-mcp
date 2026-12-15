@@ -1,5 +1,6 @@
 #include "host.hpp"
 #include <cmath>
+#include <filesystem>
 
 namespace aemcp {
 
@@ -203,6 +204,35 @@ Json Host::script(const Json& args) {
     });
 }
 
+// SaveProjectToPath writes a copy, without Save As's change of document.
+// The service owns the directory and supplies a fresh, private filename.
+Json Host::checkpoint(const Json& args, const std::string& session, bool open) {
+    auto path = args.at("path").get<std::string>();
+    auto file = std::filesystem::u8path(path);
+    auto name = utf16(path);
+    if (!file.is_absolute() || file.extension() != ".aep")
+        throw std::runtime_error("A project copy requires an absolute .aep path.");
+    A_Boolean dirty{};
+    AE(projects->AEGP_ProjectIsDirty(project, &dirty));
+    if (open) {
+        if (dirty) throw std::runtime_error("Save the active AE project before opening a restored copy.");
+        if (!std::filesystem::is_regular_file(file)) throw std::runtime_error("The restored file is unavailable.");
+        AEGP_ProjectH opened{};
+        AE(projects->AEGP_OpenProjectFromPath(name.data(), &opened));
+        identify(session);
+        if (project != opened || !std::filesystem::equivalent(file, std::filesystem::u8path(projectPath)))
+            throw std::runtime_error("AE did not confirm the restored file. Check the active project.");
+        AE(projects->AEGP_ProjectIsDirty(project, &dirty));
+    } else {
+        if (std::filesystem::exists(file)) throw std::runtime_error("The checkpoint already exists.");
+        AE(projects->AEGP_SaveProjectToPath(project, name.data()));
+        identify(session);
+        if (address != args.at("project"))
+            throw std::runtime_error("AE switched documents during the copy. Check the active project.");
+    }
+    return {{"project", address}, {"path", projectPath}, {"modified", bool(dirty)}};
+}
+
 Reply Host::dispatch(const Json& req) {
     AEGP_ErrReportState state{};
     AE(utility->AEGP_StartQuietErrors(&state));
@@ -217,7 +247,13 @@ Reply Host::dispatch(const Json& req) {
         throw std::runtime_error("The AE project changed since inspection. Nothing was applied. Read ae_context again.");
     if (op == "create_comp") return {createComp(args), {}};
     if (op == "execute_script") return {script(args), {}};
+    if (op == "checkpoint" || op == "open_checkpoint")
+        return {checkpoint(args, req.at("session").get<std::string>(), op == "open_checkpoint"), {}};
+    if (op == "effects" && !args.contains("compId")) return {effectCatalog(args), {}};
     auto comp = findComp(integer(args.at("compId"), 1, INT32_MAX));
+    if (op == "effects") return {layerEffects(comp, args), {}};
+    if (op == "dependencies") return {dependencies(comp, args), {}};
+    if (op == "pick_layer") return {pick(comp, args), {}};
     if (op == "layers" || op == "context") return {layers(comp, args, op == "context"), {}};
     if (op == "preview") return preview(comp, args);
     if (op == "add_text") return {addText(comp, args), {}};

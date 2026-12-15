@@ -6,13 +6,21 @@
 #include <vector>
 
 namespace aemcp {
+static Text decode(const char* s, UINT codePage) {
+    const auto n = MultiByteToWideChar(codePage, MB_ERR_INVALID_CHARS, s, -1, nullptr, 0);
+    std::wstring wide(n, 0);
+    if (!n || !MultiByteToWideChar(codePage, MB_ERR_INVALID_CHARS, s, -1, wide.data(), n))
+        throw std::runtime_error("Cannot decode text using the specified code page.");
+    return Text(wide.begin(), wide.end());
+}
+
 Text utf16(const std::string& s) {
     if (s.find('\0') != std::string::npos) throw std::runtime_error("Text cannot contain NUL.");
-    const auto n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.c_str(), -1, nullptr, 0);
-    std::wstring wide(n, 0);
-    if (!n || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.c_str(), -1, wide.data(), n))
-        throw std::runtime_error("Invalid UTF-8.");
-    return Text(wide.begin(), wide.end());
+    return decode(s.c_str(), CP_UTF8);
+}
+
+std::string effectLabel(const char* s) {
+    return utf8(decode(s, CP_OEMCP).data());
 }
 
 std::string utf8(const unsigned short* s) {

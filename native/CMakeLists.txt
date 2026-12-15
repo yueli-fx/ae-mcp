@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(YueliAEMCP VERSION 0.3.0 LANGUAGES CXX)
+project(YueliAEMCP VERSION 0.4.0 LANGUAGES CXX)
 
 set(AE_SDK "$ENV{AE_SDK}" CACHE PATH "After Effects SDK Examples directory")
 if(NOT EXISTS "${AE_SDK}/Headers/AE_GeneralPlug.h")
@@ -13,7 +13,7 @@ file(DOWNLOAD
   "${json_header}" TLS_VERIFY ON
   EXPECTED_HASH SHA256=aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63)
 
-add_library(YueliAEMCP MODULE entry.cpp channel.cpp host.cpp layers.cpp preview.cpp)
+add_library(YueliAEMCP MODULE entry.cpp channel.cpp host.cpp layers.cpp preview.cpp pick.cpp dependencies.cpp effects.cpp)
 target_compile_features(YueliAEMCP PRIVATE cxx_std_17)
 target_include_directories(YueliAEMCP SYSTEM PRIVATE
   "${AE_SDK}/Headers" "${AE_SDK}/Headers/SP" "${AE_SDK}/Util"
@@ -39,6 +39,7 @@ if(WIN32 AND MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 elseif(APPLE)
   find_library(CORE_FOUNDATION CoreFoundation REQUIRED)
+  find_library(CARBON Carbon REQUIRED)
   set(resource "${CMAKE_CURRENT_BINARY_DIR}/YueliAEMCP.rsrc")
   add_custom_command(OUTPUT "${resource}"
     COMMAND xcrun Rez -d __x86_64__=1 -i "${AE_SDK}/Headers" -i "${AE_SDK}/Resources"
@@ -46,7 +47,7 @@ elseif(APPLE)
     DEPENDS "${pipl}" "${AE_SDK}/Resources/AE_General.r" VERBATIM)
   set_source_files_properties("${resource}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
   target_sources(YueliAEMCP PRIVATE macos.cpp "${resource}")
-  target_link_libraries(YueliAEMCP PRIVATE "${CORE_FOUNDATION}")
+  target_link_libraries(YueliAEMCP PRIVATE "${CORE_FOUNDATION}" "${CARBON}")
   target_compile_options(YueliAEMCP PRIVATE -Wall -Wextra)
   set_target_properties(YueliAEMCP PROPERTIES BUNDLE TRUE BUNDLE_EXTENSION plugin)
   configure_file(Info.plist.in "${CMAKE_CURRENT_BINARY_DIR}/Info.plist")

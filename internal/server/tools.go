@@ -18,7 +18,7 @@ import (
 	"github.com/yueli-fx/ae-mcp/internal/bridge"
 )
 
-const Version = "0.4.0"
+const Version = "0.5.0"
 
 type Backend interface {
 	Sessions() ([]bridge.Session, error)
@@ -30,6 +30,7 @@ type Options struct {
 	Scripts    bool
 	ScriptDir  string
 	ReceiptDir string
+	ProjectDir string
 }
 
 type projectRequest struct {
@@ -49,14 +50,38 @@ type layerRequest struct {
 }
 type contextRequest struct {
 	target
-	Time     *float64 `json:"time,omitempty" jsonschema:"Sample layer values and bounds at these seconds from comp start without moving the playhead. Defaults to comp.time. Use a preview frame's time for revisions."`
-	LayerIDs []int    `json:"layerIds,omitempty" jsonschema:"Persistent IDs from a previous edit. Requested IDs come first, followed by selected layers. Never pass stack indexes."`
-	Limit    int      `json:"limit,omitempty" jsonschema:"Maximum layers to detail, 1–32. Defaults to 8 or the requested ID count if greater."`
+	IncludeUsage bool     `json:"includeUsage,omitempty" jsonschema:"Include comp.usage and shared sourceUsage counts and examples across the project."`
+	Time         *float64 `json:"time,omitempty" jsonschema:"Sample layer values and bounds at these seconds from comp start without moving the playhead. Defaults to comp.time. Use a preview frame's time for revisions."`
+	LayerIDs     []int    `json:"layerIds,omitempty" jsonschema:"Persistent IDs from a previous edit. Requested IDs come first, followed by selected layers. Never pass stack indexes."`
+	Limit        int      `json:"limit,omitempty" jsonschema:"Maximum layers to detail, 1–32. Defaults to 8 or the requested ID count if greater."`
+}
+type pickRequest struct {
+	target
+	Time          float64 `json:"time" jsonschema:"Preview time in seconds."`
+	X             int     `json:"x" jsonschema:"Zero-based horizontal comp pixel. Multiply preview coordinates by downsample."`
+	Y             int     `json:"y" jsonschema:"Zero-based vertical comp pixel."`
+	IfRenderStamp string  `json:"ifRenderStamp" jsonschema:"renderStamp of the displayed preview. Never substitute the current stamp."`
+}
+type dependenciesRequest struct {
+	target
+	Offset *int `json:"offset,omitempty"`
+	Limit  int  `json:"limit,omitempty" jsonschema:"Number of source links, 1–200. Default 50."`
+}
+type effectsRequest struct {
+	Project     string   `json:"project" jsonschema:"Project address from ae_project."`
+	Search      string   `json:"search,omitempty" jsonschema:"Search installed effects by name, category or matchName, without layer arguments."`
+	CompID      int      `json:"compId,omitempty"`
+	LayerID     int      `json:"layerId,omitempty" jsonschema:"Persistent layer ID, requires compId. Lists applied effects."`
+	EffectIndex int      `json:"effectIndex,omitempty" jsonschema:"One-based applied effect index for its parameter page, including matchNames and values."`
+	Time        *float64 `json:"time,omitempty" jsonschema:"Composition seconds for sampling applied effect parameters."`
+	Offset      *int     `json:"offset,omitempty" jsonschema:"Skip effects, or skip parameters when effectIndex is set."`
+	Limit       int      `json:"limit,omitempty" jsonschema:"Page size 1–200, default 50."`
 }
 type previewRequest struct {
 	target
-	Time    *float64 `json:"time,omitempty" jsonschema:"Seconds from comp start. Defaults to current time."`
-	MaxEdge int      `json:"maxEdge,omitempty" jsonschema:"Longest side in pixels (64–1920). Default 960."`
+	Remember bool     `json:"remember,omitempty" jsonschema:"Keep this frame for ae_compare_frame until replaced by another remembered preview or the server exits."`
+	Time     *float64 `json:"time,omitempty" jsonschema:"Seconds from comp start. Defaults to current time."`
+	MaxEdge  int      `json:"maxEdge,omitempty" jsonschema:"Longest side in pixels (64–1920). Default 960."`
 }
 type createRequest struct {
 	Project  string  `json:"project" jsonschema:"Project address from ae_project."`
@@ -184,15 +209,55 @@ func New(host Backend, opts Options) *mcp.Server {
 			}
 			return result, err
 		})
+	register(s, "pick_layer", "Find the top 2D layer with nonzero rendered alpha at a composition pixel, including transparent holes, masks and opacity. Returns hit with persistent layerId, empty, or unsupported (e.g. 3D, matte or blending). Does not change selection. Never infer an ID for an unsupported pick.", true, false, false,
+		func(ctx context.Context, q pickRequest) (bridge.Result, error) {
+			if q.IfRenderStamp == "" || q.X < 0 || q.Y < 0 || q.Time < 0 {
+				return bridge.Result{}, errors.New("provide the preview's renderStamp, time and a pixel in the composition")
+			}
+			return call(ctx, q.Project, "pick_layer", q)
+		})
+	register(s, "dependencies", "Trace composition and footage sources down and their consumers back up, including shared branches, repeated uses and offline media. Links are keyed by compId, layerId and sourceItemId. sourceUses counts all direct uses. Does not parse expressions.", true, false, false,
+		func(ctx context.Context, q dependenciesRequest) (bridge.Result, error) {
+			if q.Offset == nil {
+				q.Offset = new(int)
+			}
+			if q.Limit == 0 {
+				q.Limit = 50
+			}
+			return call(ctx, q.Project, "dependencies", q)
+		})
+	register(s, "effects", "Search the host's installed effects, including third-party effects, or inspect an existing layer's applied effects and parameters. Use returned matchNames for scripts. Custom controls do not expose numeric values. Does not apply effects.", true, false, false,
+		func(ctx context.Context, q effectsRequest) (bridge.Result, error) {
+			if q.Offset == nil {
+				q.Offset = new(int)
+			}
+			if q.Limit == 0 {
+				q.Limit = 50
+			}
+			if q.CompID < 0 || q.LayerID < 0 || q.EffectIndex < 0 || (q.CompID == 0) != (q.LayerID == 0) ||
+				(q.LayerID == 0 && q.EffectIndex != 0) || (q.Time != nil && q.EffectIndex == 0) || (q.LayerID != 0 && q.Search != "") {
+				return bridge.Result{}, errors.New("choose installed search, compId and layerId together, or add effectIndex and optional time for parameters")
+			}
+			return call(ctx, q.Project, "effects", q)
+		})
+	revisions := &frameMemory{}
 	registerFrames(s, host)
+	revisions.register(s, host)
 	register(s, "preview", "Render one PNG from the composition without saving a file or moving the playhead.", true, false, false,
 		func(ctx context.Context, q previewRequest) (bridge.Result, error) {
 			if q.MaxEdge == 0 {
 				q.MaxEdge = 960
 			}
-			return call(ctx, q.Project, "preview", q)
+			r, err := call(ctx, q.Project, "preview", q)
+			if err == nil && q.Remember {
+				err = revisions.remember(q, r)
+			}
+			return r, err
 		})
 	if opts.Edit {
+		if opts.ProjectDir != "" {
+			registerCheckpoints(s, host, opts.ProjectDir)
+		}
 		register(s, "create_comp", "Create an editable square-pixel composition at the project root. Returns its ID.", false, false, false,
 			func(ctx context.Context, q createRequest) (bridge.Result, error) {
 				return call(ctx, q.Project, "create_comp", q)

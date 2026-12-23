@@ -103,3 +103,24 @@ go test -v -count=1 ./integration -args -server 'D:\path\ae-mcp.exe' -session '<
 ```
 
 macOS 使用相同的 Go 命令并替换路径。未传参数时该实机用例不执行。验收覆盖默认工具权限、真实 MCP 初始化、空工程保护、两层插入后的 ID 定位、无效批次拒绝、多轮改稿、保留关键帧以及淡入前后 PNG。人工查看最后一帧，确认可辨认、完整且居中。Windows 的实测结果不能替代 Mac 或未测试 AE 版本的验收。
+
+## Windows 发行
+
+Windows 包在有 Adobe SDK 和 AE 的机器上构建并验收。GitHub Actions 使用已验收的 ZIP，不接收 SDK、测试工程或脚本历史。标签跟随服务端版本，插件独立编号。发布前确认已有提交、推送、打标签和发布授权。
+
+1. 原生代码变化时，重新构建并实测插件。把 `git rev-parse HEAD:native` 和实测 `YueliAEMCP.aex` 的 SHA-256 一起更新到 `scripts/verify-windows-release.ps1`。只改服务端或管理器时，可复用与这两项匹配的插件。
+2. 从干净的发布提交构建 Windows x64 包。复用插件时，把它放入新建的 `<WorkDir>\ae-mcp-windows-x64`，在仓库根目录用 `go build -trimpath -ldflags="-s -w" -o "<WorkDir>\ae-mcp-windows-x64\ae-mcp.exe" ./cmd/ae-mcp` 编译服务端，再运行 `scripts/package-windows.ps1`。核对实机验收记录，按改动复验。运行 `go mod verify`、`go vet ./...` 和 `go test -count=1 ./...`。普通 Go 测试覆盖 MCP 权限和工程恢复保护，未选择真实会话时会跳过宿主测试。
+3. 在 PowerShell 中设置 `$work` 为本次构建目录，`$notes` 为仅包含用户可感知变化的发行说明文件路径。使用本次服务端版本替换示例标签。逐条运行，任一步失败都应先处理原因。
+
+```powershell
+$tag = 'v0.5.0'
+$commit = git rev-parse HEAD
+$zip = Join-Path $work 'ae-mcp-windows-x64.zip'
+.\scripts\verify-windows-release.ps1 -Tag $tag -Archive $zip -WorkDir $work
+git push origin main
+gh release create $tag $zip --draft --target $commit --title "Yueli AE MCP $tag" --notes-file $notes
+git tag -a $tag $commit -m "Yueli AE MCP $tag"
+git push origin "refs/tags/$tag"
+```
+
+推送标签后，[发布工作流](.github/workflows/release.yml) 检查草稿指向的提交、服务端构建信息、原生插件、管理器内嵌插件、文档和安装脚本。校验通过后，工作流附上 `SHA256SUMS.txt` 并发布。核对下载文件摘要，确认用户可以从 README 进入发行页。不要移动已发布的标签。

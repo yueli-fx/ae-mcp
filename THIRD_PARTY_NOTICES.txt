@@ -1,4 +1,4 @@
-Third-party notices for Yueli AE MCP 0.3.0
+Third-party notices for Yueli AE MCP
 
 ----------------------------------------
 github.com/google/jsonschema-go v0.4.3

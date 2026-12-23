@@ -1,0 +1,71 @@
+name: Windows release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Check modules, Go code and MCP permissions
+        run: |
+          go mod verify
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go vet ./...
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go test -count=1 -v ./...
+      - name: Fetch the tested package from the matching draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:TAG -cnotmatch '^v\d+\.\d+\.\d+$') { throw 'Expected a release tag' }
+          $draft = gh release view $env:TAG --json isDraft,targetCommitish,assets,body | ConvertFrom-Json
+          if ($LASTEXITCODE -or !$draft.isDraft -or !$draft.body -or $draft.targetCommitish -ne $env:GITHUB_SHA) {
+            throw 'Expected a draft with release notes targeting the tagged commit'
+          }
+          if ($draft.assets.name -cnotcontains 'ae-mcp-windows-x64.zip' -or
+              ($draft.assets.name | Where-Object { $_ -cnotin 'ae-mcp-windows-x64.zip','SHA256SUMS.txt' })) {
+            throw 'Unexpected draft assets'
+          }
+          gh release download $env:TAG --pattern ae-mcp-windows-x64.zip --dir $env:RUNNER_TEMP
+      - name: Check versions, build provenance, embedded plugin and package contents
+        run: |
+          ./scripts/verify-windows-release.ps1 -Tag $env:TAG -Archive "$env:RUNNER_TEMP\ae-mcp-windows-x64.zip" -WorkDir $env:RUNNER_TEMP
+      - name: Attach SHA-256 and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $sha = gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:TAG" --jq .sha
+          if ($LASTEXITCODE -or $sha -ne $env:GITHUB_SHA) { throw 'The tag no longer matches the checked commit' }
+          gh release upload $env:TAG "$env:RUNNER_TEMP\verified\SHA256SUMS.txt" --clobber
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $draft = gh release view $env:TAG --json isDraft,databaseId | ConvertFrom-Json
+          if ($LASTEXITCODE -or !$draft.isDraft) { throw 'Not a draft' }
+          $assets = gh api "repos/$env:GITHUB_REPOSITORY/releases/$($draft.databaseId)/assets" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $assets.Count -ne 2) { throw 'Unexpected release files' }
+          foreach ($file in "$env:RUNNER_TEMP\ae-mcp-windows-x64.zip","$env:RUNNER_TEMP\verified\SHA256SUMS.txt") {
+            $asset = $assets | Where-Object name -CEQ (Split-Path $file -Leaf)
+            if ($asset.digest -ne "sha256:$((Get-FileHash $file).Hash)") { throw 'Release file digest mismatch' }
+          }
+          gh release edit $env:TAG --draft=false

@@ -24,7 +24,7 @@ if [[ "$action" == install ]]; then
     valid_plugin "$payload" || die "Invalid plugin: $payload"
     codesign --verify --strict "$payload"
     codesign --verify --strict "$src/ae-mcp"
-    for name in ae-mcp THIRD_PARTY_NOTICES.txt; do
+    for name in ae-mcp LICENSE THIRD_PARTY_NOTICES.txt; do
         dest="$server/$name"
         if [[ -e "$dest" || -L "$dest" ]]; then
             [[ -f "$dest" && ! -L "$dest" ]] && cmp -s "$src/$name" "$dest" ||
@@ -50,7 +50,7 @@ for arg in "$@"; do
     if [[ "$action" == uninstall && "$state" == missing ]]; then printf 'Absent  %s\n' "$plugins"; continue; fi
     if [[ "$action" == install ]]; then
         mkdir -p "$server"
-        for name in ae-mcp THIRD_PARTY_NOTICES.txt; do
+        for name in ae-mcp LICENSE THIRD_PARTY_NOTICES.txt; do
             if [[ ! -e "$server/$name" ]]; then cp -p "$src/$name" "$server/$name"; fi
         done
         if [[ "$state" == current ]]; then printf 'Current  %s\n' "$plugins"; continue; fi

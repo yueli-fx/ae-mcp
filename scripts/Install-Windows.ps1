@@ -8,7 +8,7 @@ $manager = Join-Path $PSScriptRoot 'Yueli-AE-MCP-Manager.exe'
 if (!(Test-Path -LiteralPath $manager -PathType Leaf)) { throw "Missing $manager" }
 $ServerDir = [IO.Path]::GetFullPath($ServerDir)
 $pending = @()
-foreach ($name in 'ae-mcp.exe','THIRD_PARTY_NOTICES.txt') {
+foreach ($name in 'ae-mcp.exe','LICENSE','THIRD_PARTY_NOTICES.txt') {
     $src = Join-Path $PSScriptRoot $name
     $dest = Join-Path $ServerDir $name
     $hash = (Get-FileHash -LiteralPath $src).Hash

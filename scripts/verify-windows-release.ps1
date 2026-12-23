@@ -22,7 +22,7 @@ $pluginVersion = $Matches[1]
 
 $base = 'ae-mcp-windows-x64'
 if ([IO.Path]::GetFileName($archivePath) -cne "$base.zip") { throw 'Unexpected archive name' }
-$files = @('ae-mcp.exe','YueliAEMCP.aex','Yueli-AE-MCP-Manager.exe','Install-Windows.ps1','README.md','THIRD_PARTY_NOTICES.txt')
+$files = @('ae-mcp.exe','YueliAEMCP.aex','Yueli-AE-MCP-Manager.exe','Install-Windows.ps1','README.md','LICENSE','THIRD_PARTY_NOTICES.txt')
 $dir = Join-Path $WorkDir 'verified'
 if (Test-Path -LiteralPath $dir) { throw 'Use a fresh verification directory' }
 $zip = [IO.Compression.ZipFile]::OpenRead($archivePath)
@@ -36,7 +36,7 @@ try {
     }
 } finally { $zip.Dispose() }
 
-foreach ($path in 'README.md','THIRD_PARTY_NOTICES.txt','scripts\Install-Windows.ps1') {
+foreach ($path in 'README.md','LICENSE','THIRD_PARTY_NOTICES.txt','scripts\Install-Windows.ps1') {
     $name = Split-Path -Leaf $path
     if ((Get-FileHash "$dir\$name").Hash -ne (Get-FileHash "$root\$path").Hash) { throw "Stale file: $name" }
 }

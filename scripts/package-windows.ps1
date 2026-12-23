@@ -25,6 +25,6 @@ using System.Reflection;
     "/win32manifest:$manager\app.manifest" "/resource:$dest\YueliAEMCP.aex,YueliAEMCP.aex" `
     "/out:$dest\Yueli-AE-MCP-Manager.exe" "$manager\Plugin.cs" "$manager\Manager.cs" "$work\Version.cs"
 if ($LASTEXITCODE) { throw 'AE MCP manager build failed' }
-Copy-Item -LiteralPath "$PSScriptRoot\Install-Windows.ps1","$root\README.md","$root\THIRD_PARTY_NOTICES.txt" -Destination $dest
+Copy-Item -LiteralPath "$PSScriptRoot\Install-Windows.ps1","$root\README.md","$root\LICENSE","$root\THIRD_PARTY_NOTICES.txt" -Destination $dest
 Compress-Archive -LiteralPath $dest -DestinationPath "$dest.zip"
 Get-FileHash -LiteralPath "$dest.zip" -Algorithm SHA256

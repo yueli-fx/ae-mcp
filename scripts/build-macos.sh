@@ -32,6 +32,6 @@ for file in "$plugin" "$out/ae-mcp"; do
     codesign --verify --strict "$file"
 done
 "$out/ae-mcp" --version
-cp scripts/manage-macos.sh README.md THIRD_PARTY_NOTICES.txt "$out/"
+cp scripts/manage-macos.sh README.md LICENSE THIRD_PARTY_NOTICES.txt "$out/"
 ditto -c -k --keepParent "$out" "$out.zip"
 shasum -a 256 "$out.zip"

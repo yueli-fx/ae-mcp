@@ -15,9 +15,13 @@ Yueli AE MCP 是为 Adobe After Effects（AE）开发的本地 MCP 服务。它�
 
 默认只开放读取和预览。编辑、版本管理和脚本执行需要分别启用，常规改稿无需开启脚本。
 
-## Windows 快速开始
+## 兼容性
 
-已在 Windows x64 上实测 AE 2020–2025。AE 2026 和 macOS 版尚未实机验证。
+- **Windows x64**　已在 AE 2020–2025 上实测工程读取、图层编辑、画面预览和版本恢复。
+- **AE 2026（Windows）**　尚未实机测试。管理器会将它标为「未验证版本」，可手动勾选安装。建议先用空白工程试一下下方的改稿示例。
+- **macOS**　目前需要自行构建，原生插件和安装流程尚未实机测试。
+
+## Windows 快速开始
 
 **使用 YomiFX** 时，保存工程并退出 AE，从连接面板打开「AE MCP 管理」安装插件。YomiFX 已内置服务端，重启 AE 后可直接连接，跳到第 3 步试用。
 
@@ -26,7 +30,7 @@ Yueli AE MCP 是为 Adobe After Effects（AE）开发的本地 MCP 服务。它�
 ### 1. 安装 AE 插件
 
 1. 保存工程，退出要安装插件的 AE 版本。
-2. 运行 `Yueli-AE-MCP-Manager.exe`，在「安装与更新」中只勾选需要的版本，点击安装。管理器默认勾选已退出且需要安装或更新的 AE 2020–2025 版本。列表中没有目标版本时，点「选择 AfterFX.exe…」手动添加。
+2. 运行 `Yueli-AE-MCP-Manager.exe`，在「安装与更新」中核对勾选的版本，点击安装。管理器只会自动勾选已实测、已退出且需要安装或更新的版本。列表中没有目标版本时，点「选择 AfterFX.exe…」手动添加。
 3. 重启 AE 后，在解压目录用 PowerShell 运行 `.\ae-mcp.exe --doctor`。输出中应列出对应的 AE 版本和进程号（`pid`）。
 
 ### 2. 连接 MCP 客户端
@@ -199,3 +203,7 @@ bash manage-macos.sh install "/Applications/Adobe After Effects 2025/Plug-ins"
 重启 AE 后运行 `"/Applications/Yueli/YueliAEMCP/ae-mcp" --doctor`。通过 `AE_MCP_SERVER_DIR` 可指定其他绝对路径。`install` 也用于更新，`uninstall` 移除插件。两者均可指定多个 Plug-ins 目录，移出的插件保存在对应 AE 目录下的 `Yueli-AE-MCP-Backups`。
 
 </details>
+
+## 许可证
+
+Yueli AE MCP 采用 [GNU Affero General Public License 第 3 版](LICENSE)（`AGPL-3.0-only`）。第三方组件的许可声明见 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)。

@@ -13,6 +13,8 @@ if (Test-Path -LiteralPath "$dest.zip") { throw "Package already exists at $dest
 $cmake = Get-Content -LiteralPath "$root\native\CMakeLists.txt" -Raw
 if ($cmake -notmatch 'project\(YueliAEMCP VERSION (\d+\.\d+\.\d+) ') { throw 'Missing plugin version' }
 $version = $Matches[1]
+$serverVersion = & "$dest\ae-mcp.exe" --version
+if ($LASTEXITCODE -or $serverVersion -cne $version) { throw 'Server and plugin versions must match' }
 @"
 using System.Reflection;
 [assembly:AssemblyProduct("Yueli AE MCP")]

@@ -2,12 +2,14 @@ package server
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/yueli-fx/ae-mcp/internal/bridge"
 )
@@ -15,13 +17,18 @@ import (
 // Exercise the public MCP transport and schemas without starting After Effects.
 func connectTestClient(t *testing.T, host Backend, opts Options) *mcp.ClientSession {
 	t.Helper()
+	return connectClientWithOptions(t, host, opts, nil)
+}
+
+func connectClientWithOptions(t *testing.T, host Backend, opts Options, clientOpts *mcp.ClientOptions) *mcp.ClientSession {
+	t.Helper()
 	serverSide, clientSide := mcp.NewInMemoryTransports()
 	s, err := New(host, opts).Connect(t.Context(), serverSide, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, clientOpts)
 	c, err := client.Connect(t.Context(), clientSide, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -31,9 +38,10 @@ func connectTestClient(t *testing.T, host Backend, opts Options) *mcp.ClientSess
 }
 
 func TestToolPermissions(t *testing.T) {
-	const read = "sessions project layers context preview preview_frames pick_layer dependencies effects compare_frame"
-	const edit = " create_comp add_text edit_layers"
-	const backups = " checkpoint checkpoints restore_checkpoint"
+	const read = "sessions project layers context preview preview_frames pick_layer dependencies effects compare_frame impact compare_impact review_motion"
+	const edit = " edit_layers"
+	const create = " create_comp add_text"
+	const backups = " checkpoint checkpoints restore_checkpoint rehearse_edit"
 	const script = " execute_script"
 	dir := t.TempDir()
 	for _, tc := range []struct {
@@ -42,8 +50,9 @@ func TestToolPermissions(t *testing.T) {
 		want string
 	}{
 		{"read", Options{}, read},
-		{"edit", Options{Edit: true}, read + edit},
-		{"versions", Options{Edit: true, ProjectDir: dir}, read + edit + backups},
+		{"edit", Options{Edit: true}, read + edit + create},
+		{"edit receipts", Options{Edit: true, ReceiptDir: dir}, read + edit + create + " script_receipt"},
+		{"versions", Options{Edit: true, ProjectDir: dir}, read + edit + create + backups},
 		{"scripts", Options{Edit: true, Scripts: true, ScriptDir: dir}, read + edit + script},
 		{"all", Options{Edit: true, ProjectDir: dir, Scripts: true, ScriptDir: dir, ReceiptDir: dir}, read + edit + script + backups + " script_receipt"},
 	} {
@@ -72,12 +81,38 @@ func TestToolPermissions(t *testing.T) {
 	}
 }
 
+func TestCreationToolsAreExclusive(t *testing.T) {
+	dir := t.TempDir()
+	native := connectTestClient(t, nil, Options{Edit: true})
+	scripts := connectTestClient(t, nil, Options{Edit: true, Scripts: true, ScriptDir: dir})
+	for _, tc := range []struct {
+		client *mcp.ClientSession
+		name   string
+		args   map[string]any
+	}{
+		{scripts, "ae_create_comp", map[string]any{"project": "test/1", "name": "Title", "width": 960, "height": 540, "fps": 25, "duration": 3}},
+		{scripts, "ae_add_text", map[string]any{"project": "test/1", "compId": 1, "text": "Title"}},
+		{native, "ae_execute_script", map[string]any{"project": "test/1", "source": "1+1"}},
+		{native, "ae_rehearse_edit", map[string]any{}},
+	} {
+		_, err := tc.client.CallTool(t.Context(), &mcp.CallToolParams{Name: tc.name, Arguments: tc.args})
+		var rpcErr *jsonrpc.Error
+		if !errors.As(err, &rpcErr) || rpcErr.Code != jsonrpc.CodeInvalidParams {
+			t.Errorf("expected direct call to unavailable %s to be rejected, got %v", tc.name, err)
+		}
+	}
+}
+
 type checkpointHost struct {
 	modified bool
 	opens    int
 }
 
 func (*checkpointHost) Sessions() ([]bridge.Session, error) { return nil, nil }
+
+func (*checkpointHost) Commit(context.Context, string, string, any) (bridge.Result, error) {
+	panic("checkpoint operations do not have durable receipts")
+}
 
 func (h *checkpointHost) Call(_ context.Context, _ string, op string, args any) (bridge.Result, error) {
 	data := map[string]any{"project": "test/1", "modified": h.modified}

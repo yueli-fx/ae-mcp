@@ -12,13 +12,14 @@ $commit = git -C $root rev-parse HEAD
 if ($LASTEXITCODE) { throw 'Cannot identify the release commit' }
 
 # Update this pair only after verifying the new native binary in After Effects.
-$nativeTree = 'b002cdc0bab763ec75a01422cdfa3cdf354d8688'
-$pluginHash = '252c7f318a95efdec3a830f7e1118d49f057c92371f9cd0051071b3c385c9521'
+$nativeTree = '4210cd4090f26f5a79541895da72ce4a0ecb218b'
+$pluginHash = 'e3da9964c0099b721ca0e6d2a9caa945fae609fc1e41ed80278f7019d4305d39'
 if ((git -C $root rev-parse HEAD:native) -cne $nativeTree) { throw 'The tested plugin does not cover this native source tree' }
 if ((Get-Content "$root\internal\server\tools.go" -Raw) -notmatch 'const Version = "([0-9.]+)"' -or
     "v$($Matches[1])" -cne $Tag) { throw 'Tag and server version differ' }
 if ((Get-Content "$root\native\CMakeLists.txt" -Raw) -notmatch 'project\(YueliAEMCP VERSION ([0-9.]+) ') { throw 'Missing plugin version' }
 $pluginVersion = $Matches[1]
+if ("v$pluginVersion" -cne $Tag) { throw 'Tag, server and plugin versions must match' }
 
 $base = 'ae-mcp-windows-x64'
 if ([IO.Path]::GetFileName($archivePath) -cne "$base.zip") { throw 'Unexpected archive name' }

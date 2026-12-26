@@ -168,8 +168,8 @@ namespace Yueli.AEMCP
             install.FlatAppearance.BorderColor = uninstall ? grid.GridColor : Accent;
             remove.FlatAppearance.BorderColor = uninstall ? Accent : grid.GridColor;
             hint.Text = uninstall
-                ? "卸载后，YomiFX 和其他客户端将无法连接所选版本。工程、脚本和 MCP 服务端保留。"
-                : "请先保存工程并退出要处理的 AE 版本。更新或迁移时会备份原插件。";
+                ? "卸载后，MCP 客户端将无法连接所选 AE 版本。工程、脚本和服务端会保留。"
+                : "请先保存工程并退出要处理的 AE 版本。更新时会备份原有的 AE MCP 插件。";
             Reload(true);
         }
 
@@ -212,7 +212,7 @@ namespace Yueli.AEMCP
             row.Cells[3].Value = host.Support;
             row.Cells[3].ToolTipText = host.Support;
             row.Cells[4].Value = result ?? (host.Problem != null ? "查看原因" : host.Running ? "运行中，先关闭" :
-                !enabled ? "—" : !host.Tested ? "未验证版本" : uninstall ? "卸载" : host.Status == "需迁移" ? "迁移" : host.Present ? "更新" : "安装");
+                !enabled ? "—" : !host.Tested ? "未验证版本" : uninstall ? "卸载" : host.Present ? "更新" : "安装");
             row.Cells[4].ToolTipText = host.Problem ?? result ?? "";
             row.DefaultCellStyle.ForeColor = enabled ? TextColor : Muted;
             row.Cells[2].Style.ForeColor = host.Current ? Success : enabled ? TextColor : Muted;
@@ -295,7 +295,7 @@ namespace Yueli.AEMCP
             {
                 var names = selected.Select(r => (Plugin)r.Tag).Select(h => h.Name + "   " + h.Support);
                 if (MessageBox.Show(this, "确定从这些版本卸载 AE MCP 插件吗？\n\n" + String.Join("\n", names) +
-                    "\n\n其他客户端也将无法连接这些版本。工程、脚本和 MCP 服务端保留。", "卸载 AE MCP 插件",
+                    "\n\nMCP 客户端将无法连接这些版本。工程、脚本和服务端会保留。", "卸载 AE MCP 插件",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             }
             var failures = new List<string>();

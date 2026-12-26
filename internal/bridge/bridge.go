@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"net"
 	"regexp"
 	"sort"
 	"strconv"
@@ -67,7 +68,25 @@ func (l Local) Sessions() ([]Session, error) {
 	return sessions, nil
 }
 
+// UncertainError means AE may have executed a request whose reply was lost.
+type UncertainError struct{ Err error }
+
+func (e UncertainError) Error() string { return e.Err.Error() }
+func (e UncertainError) Unwrap() error { return e.Err }
+
 func (l Local) Call(ctx context.Context, id, op string, args any) (Result, error) {
+	return l.exchange(ctx, id, op, args, false, dial)
+}
+
+// Commit protects the reply to a durable mutation once sending starts.
+// Dialing is always cancellable, including while another client occupies AE.
+func (l Local) Commit(ctx context.Context, id, op string, args any) (Result, error) {
+	return l.exchange(ctx, id, op, args, true, dial)
+}
+
+type connector func(context.Context, Session) (net.Conn, error)
+
+func (l Local) exchange(ctx context.Context, id, op string, args any, durable bool, connect connector) (Result, error) {
 	s, ok := parseSession(id)
 	if !ok || (l.PID != 0 && s.PID != l.PID) {
 		return Result{}, errors.New("invalid or excluded AE session. Use ae_sessions to choose a running instance")
@@ -84,16 +103,18 @@ func (l Local) Call(ctx context.Context, id, op string, args any) (Result, error
 		return Result{}, errors.New("AE request exceeds 4 MiB. Split this operation")
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, l.Timeout)
+	deadline := time.Now().Add(l.Timeout)
+	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	conn, err := dial(ctx, s)
+	conn, err := connect(ctx, s)
 	if err != nil {
 		return Result{}, fmt.Errorf("cannot connect to AE %d. Check ae_sessions and close any open AE dialogs: %w", s.PID, err)
 	}
 	defer conn.Close()
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	defer stop()
-	deadline, _ := ctx.Deadline()
+	if !durable {
+		stop := context.AfterFunc(ctx, func() { conn.Close() })
+		defer stop()
+	}
 	if err := conn.SetDeadline(deadline); err != nil {
 		return Result{}, err
 	}
@@ -101,14 +122,22 @@ func (l Local) Call(ctx context.Context, id, op string, args any) (Result, error
 	frame := make([]byte, 4+len(payload))
 	binary.BigEndian.PutUint32(frame, uint32(len(payload)))
 	copy(frame[4:], payload)
+	// This is the last safe point to abandon a durable request. Once Write
+	// starts, AE may execute it. Keep the original operation deadline.
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
 	if _, err = conn.Write(frame); err != nil {
-		return Result{}, fmt.Errorf("could not send the complete AE request: %w", err)
+		return Result{}, UncertainError{fmt.Errorf("could not send the complete AE request: %w", err)}
 	}
 	result, err := readReply(conn)
 	if err != nil {
-		return Result{}, fmt.Errorf("AE did not return a complete reply (operation timeout %v). Check AE before repeating a write. No automatic retry: %w", l.Timeout, err)
+		return Result{}, UncertainError{fmt.Errorf("AE did not return a complete reply (operation timeout %v). Check AE before repeating a write. No automatic retry: %w", l.Timeout, err)}
 	}
 	if detail, ok := result.Data["error"].(string); ok {
+		if result.Data["uncertain"] == true {
+			return Result{}, UncertainError{errors.New(detail)}
+		}
 		return Result{}, errors.New(detail)
 	}
 	return result, nil

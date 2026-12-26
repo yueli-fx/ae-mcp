@@ -48,12 +48,17 @@ struct Comp {
     AEGP_ItemH item{};
     AEGP_CompH handle{};
     A_long id{}, width{}, height{}, count{};
-    A_Time now{}, duration{};
+    A_Time now{}, duration{}, frameDuration{};
     double fps{};
 };
 
 double seconds(A_Time t);
+inline double elapsedMs(std::chrono::steady_clock::time_point start) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
 A_Time asTime(double seconds);
+Json timeJSON(A_Time t);
+A_Time compTime(const Comp& comp, double value);
 A_Time sampleTime(const Comp& comp, const Json& args);
 int integer(const Json& value, int first, int last);
 double number(const Json& value, double first, double last);
@@ -66,21 +71,28 @@ class Host {
     unsigned long generation{};
 
     void identify(const std::string& session);
-    Json inspect(const Json& args);
+    Json inspect(const Json& args, bool track = false);
     Comp compFrom(AEGP_ItemH item);
     Comp findComp(int compId);
     Json describe(const Comp& comp);
     Json createComp(const Json& args);
-    Json layers(const Comp& comp, const Json& args, bool focus);
+    Json layers(const Comp& comp, const Json& args, bool focus, bool track = false);
     Json pick(const Comp& comp, const Json& args);
     Json dependencies(const Comp& comp, const Json& args, Json* focus = nullptr);
+    Json impactSnapshot();
+    Json motionCues(const Comp& comp, const Json& args);
     Json effectCatalog(const Json& args);
     Json layerEffects(const Comp& comp, const Json& args);
     Json checkpoint(const Json& args, const std::string& session, bool open);
     std::string renderStamp();
     Json addText(const Comp& comp, const Json& args);
-    Json edit(const Comp& comp, const Json& args);
+    std::vector<AEGP_LayerH> preflight(const Comp& comp, const Json& changes, Json& progress);
+    Json edit(const Comp& comp, const Json& args, Json& progress);
+    Json saveRehearsal(const Json& args, const std::string& session);
+    Json snapshot(const Comp& comp, const Json& scope, bool writing);
+    Json write(const Json& args, const std::string& session, bool scripted);
     Reply preview(const Comp& comp, const Json& args);
+    std::string isolatedFrame(const Comp& comp, int layerId, A_Time at, int scale, Json& renderMs);
     Json script(const Json& args);
     Json change(const char* label, const std::function<Json()>& run);
     A_long layerID(AEGP_LayerH layer);
@@ -94,6 +106,7 @@ public:
     SUITE(Register, 5, hooks);
     SUITE(Utility, 6, utility);
     SUITE(Proj, 6, projects);
+    SUITE(ColorSettings, 3, colors);
     SUITE(Item, 9, items);
     SUITE(Comp, 11, comps);
     SUITE(Memory, 1, memory);

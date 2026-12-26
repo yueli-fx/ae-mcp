@@ -1,6 +1,7 @@
 #include "host.hpp"
 #include <cmath>
 #include <filesystem>
+#include <numeric>
 
 namespace aemcp {
 
@@ -30,8 +31,43 @@ double number(const Json& v, double first, double last) {
     return v.get<double>();
 }
 
+Json timeJSON(A_Time t) { return {{"value", t.value}, {"scale", t.scale}}; }
+
+// Use AE's actual frame duration. Frame zero is the composition start,
+// independent of the project's display timecode.
+static A_Time atFrame(const Comp& c, int frame) {
+    const auto step = c.frameDuration;
+    const auto ticks = static_cast<int64_t>(frame) * step.value;
+    const auto divisor = std::gcd(ticks, static_cast<int64_t>(step.scale));
+    if (frame < 0 || ticks / divisor > INT32_MAX)
+        throw std::runtime_error("Frame outside the composition time range.");
+    return {static_cast<A_long>(ticks / divisor), static_cast<A_u_long>(step.scale / divisor)};
+}
+
+A_Time compTime(const Comp& c, double value) {
+    // A preview time passed to pick_layer must resolve to the same frame.
+    // Preserve intentional subframes away from the exact boundary.
+    const auto step = seconds(c.frameDuration);
+    const auto nearest = std::llround(value / step);
+    if (nearest >= 0 && nearest <= INT32_MAX && std::abs(nearest * step - value) < 1e-9)
+        return atFrame(c, static_cast<int>(nearest));
+    return asTime(value);
+}
+
 A_Time sampleTime(const Comp& c, const Json& args) {
-    auto t = args.contains("time") ? asTime(number(args.at("time"), 0, seconds(c.duration))) : c.now;
+    if (int(args.contains("time")) + int(args.contains("frame")) + int(args.contains("exact")) > 1)
+        throw std::runtime_error("Specify one sample time.");
+    auto t = c.now;
+    if (args.contains("exact")) {
+        const auto& exact = args.at("exact");
+        t.value = integer(exact.at("value"), 0, INT32_MAX);
+        t.scale = static_cast<A_u_long>(number(exact.at("scale"), 1, UINT32_MAX));
+        if (t.scale != exact.at("scale")) throw std::runtime_error("Invalid time scale.");
+    } else if (args.contains("frame")) {
+        t = atFrame(c, integer(args.at("frame"), 0, INT32_MAX));
+    } else if (args.contains("time")) {
+        t = compTime(c, number(args.at("time"), 0, seconds(c.duration)));
+    }
     if (seconds(t) < 0 || seconds(t) >= seconds(c.duration))
         throw std::runtime_error("Choose a time within the composition, before its end.");
     return t;
@@ -70,6 +106,9 @@ Comp Host::compFrom(AEGP_ItemH item) {
     AE(items->AEGP_GetItemCurrentTime(item, &c.now));
     AE(items->AEGP_GetItemDuration(item, &c.duration));
     AE(comps->AEGP_GetCompFramerate(c.handle, &c.fps));
+    AE(comps->AEGP_GetCompFrameDuration(c.handle, &c.frameDuration));
+    if (c.frameDuration.value <= 0 || !c.frameDuration.scale)
+        throw std::runtime_error("AE returned an invalid composition frame duration.");
     AE(layer->AEGP_GetCompNumLayers(c.handle, &c.count));
     return c;
 }
@@ -99,9 +138,11 @@ Json Host::describe(const Comp& c) {
             {"time", seconds(c.now)}, {"layerCount", c.count}};
 }
 
-Json Host::inspect(const Json& args) {
-    int start = integer(args.at("offset"), 0, INT32_MAX);
-    int limit = integer(args.at("limit"), 1, 200);
+Json Host::inspect(const Json& args, bool track) {
+    int start = track ? 0 : integer(args.at("offset"), 0, INT32_MAX);
+    int limit = track ? 2000 : integer(args.at("limit"), 1, 200);
+    const auto stamp = track ? renderStamp() : std::string{};
+    const int watch = track && args.contains("watchCompId") ? integer(args.at("watchCompId"), 1, INT32_MAX) : 0;
     A_Boolean dirty{};
     AE(projects->AEGP_ProjectIsDirty(project, &dirty));
     AEGP_ItemH active{};
@@ -122,8 +163,15 @@ Json Host::inspect(const Json& args) {
             AEGP_ItemType type{};
             AE(items->AEGP_GetItemType(item, &type));
             Json record;
-            if (type == AEGP_ItemType_COMP) record = describe(compFrom(item));
-            else {
+            if (type == AEGP_ItemType_COMP) {
+                auto comp = compFrom(item);
+                record = describe(comp);
+                if (watch && comp.id == watch) {
+                    if (comp.count > 200) throw std::runtime_error("Layer tracking supports up to 200 layers. Track project items only.");
+                    comp.now = asTime(0);
+                    result["watchedLayers"] = layers(comp, {{"offset", 0}, {"limit", 200}}, false, true).at("layers");
+                }
+            } else {
                 A_long itemId{};
                 AEGP_MemHandle name{};
                 AE(items->AEGP_GetItemID(item, &itemId));
@@ -143,6 +191,11 @@ Json Host::inspect(const Json& args) {
         AE(items->AEGP_GetNextProjItem(project, item, &item));
     }
     result["itemCount"] = total;
+    if (track) {
+        if (total > 2000) throw std::runtime_error("Tracking supports up to 2000 items. Use paged ae_project without tracking.");
+        if (stamp != renderStamp()) throw std::runtime_error("Project changed during inspection. Read ae_project again.");
+        result["renderStamp"] = stamp;
+    }
     return result;
 }
 
@@ -241,23 +294,56 @@ Reply Host::dispatch(const Json& req) {
     const auto& args = req.at("args");
     identify(req.at("session").get<std::string>());
     if (op == "project") return {inspect(args), {}};
+    if (op == "project_changes_v6") return {inspect(args, true), {}};
     if (args.at("project") != address)
         throw std::runtime_error("The AE project changed. Re-read ae_project before continuing.");
     if (args.contains("ifRenderStamp") && args.at("ifRenderStamp") != renderStamp())
         throw std::runtime_error("The AE project changed since inspection. Nothing was applied. Read ae_context again.");
     if (op == "create_comp") return {createComp(args), {}};
-    if (op == "execute_script") return {script(args), {}};
+    if (op == "rehearse_save_v6")
+        return {saveRehearsal(args, req.at("session").get<std::string>()), {}};
+    if (op == "rehearse_open_v6") {
+        // Recheck at the point of switching, even if the client saw a blank
+        // instance earlier. Never replace an existing, saved or dirty project.
+        if (!projectPath.empty() || inspect({{"offset", 0}, {"limit", 1}}).at("itemCount") != 0)
+            throw std::runtime_error("Rehearsal requires an empty, untitled destination project.");
+        return {checkpoint(args, req.at("session").get<std::string>(), true), {}};
+    }
+    if (op == "rehearse_apply_v6") {
+        const auto copy = findComp(integer(args.at("compId"), 1, INT32_MAX));
+        A_Boolean dirty{};
+        AE(projects->AEGP_ProjectIsDirty(project, &dirty));
+        if (dirty || projectPath.empty() || !args.contains("ifRenderStamp") || seconds(copy.now) != args.at("playhead") ||
+            !std::filesystem::equivalent(std::filesystem::u8path(projectPath),
+                                         std::filesystem::u8path(args.at("path").get<std::string>())))
+            throw std::runtime_error("Rehearsal copy changed. No edit was applied.");
+        return {write(args, req.at("session").get<std::string>(), false), {}};
+    }
+    if (op == "script_v6" || op == "edit_v6")
+        return {write(args, req.at("session").get<std::string>(), op == "script_v6"), {}};
     if (op == "checkpoint" || op == "open_checkpoint")
         return {checkpoint(args, req.at("session").get<std::string>(), op == "open_checkpoint"), {}};
     if (op == "effects" && !args.contains("compId")) return {effectCatalog(args), {}};
     auto comp = findComp(integer(args.at("compId"), 1, INT32_MAX));
     if (op == "effects") return {layerEffects(comp, args), {}};
     if (op == "dependencies") return {dependencies(comp, args), {}};
+    if (op == "impact_v6") return {impactSnapshot(), {}};
+    if (op == "motion_cues_v6") return {motionCues(comp, args), {}};
     if (op == "pick_layer") return {pick(comp, args), {}};
+    if (op == "context_v6") {
+        auto result = layers(comp, args, true);
+        result["snapshot"] = snapshot(comp, args.at("observe"), false);
+        return {std::move(result), {}};
+    }
     if (op == "layers" || op == "context") return {layers(comp, args, op == "context"), {}};
-    if (op == "preview") return preview(comp, args);
+    if (op == "preview_layer_v6" && !args.contains("layerId")) throw std::runtime_error("Missing layer ID.");
+    if (op == "preview" || op == "preview_layer_v6") {
+        const auto start = std::chrono::steady_clock::now();
+        auto reply = preview(comp, args);
+        reply.data["pluginMs"] = elapsedMs(start);
+        return reply;
+    }
     if (op == "add_text") return {addText(comp, args), {}};
-    if (op == "edit_layers") return {edit(comp, args), {}};
     throw std::runtime_error("Unknown AE operation.");
 }
 } // namespace aemcp

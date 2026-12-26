@@ -79,13 +79,16 @@ bool Channel::poll(const std::function<Reply(const Json&)>& dispatch) {
     }
     if (response.empty()) {
         if (!readRequest()) return active;
+        bool executed = false;
         try {
             auto message = Json::parse(request.begin() + 4, request.end());
             if (message.at("session") != session()) throw std::runtime_error("Wrong AE session.");
             if (!endpoint->connected()) { reset(); return false; }
-            response = frame(dispatch(message));
+            auto reply = dispatch(message);
+            executed = true;
+            response = frame(reply);
         } catch (const std::exception& e) {
-            response = frame({{{"error", e.what()}}, {}});
+            response = frame({{{"error", e.what()}, {"uncertain", executed}}, {}});
         }
         progress = Clock::now();
     }

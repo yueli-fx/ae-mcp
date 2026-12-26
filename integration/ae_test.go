@@ -1,14 +1,16 @@
 // End-to-end test against an explicitly selected, disposable AE instance.
-// It leaves the created composition open for inspection, never saves or closes AE.
+// Leaves test projects open for inspection. Only -rehearsal-dir creates an AEP copy.
 package integration
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"image/png"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -17,27 +19,43 @@ import (
 )
 
 var (
-	server  = flag.String("server", "", "path to the built ae-mcp executable")
-	session = flag.String("session", "", "exact ID of an unsaved, unmodified empty test session")
-	other   = flag.String("other", "", "second test session to observe for isolation")
-	preview = flag.String("preview", "", "optional new path for the final PNG")
+	server        = flag.String("server", "", "path to the built ae-mcp executable")
+	session       = flag.String("session", "", "exact ID of an unsaved, unmodified empty test session")
+	other         = flag.String("other", "", "second blank test session, read-only unless -rehearsal-dir is set")
+	rehearsalDir  = flag.String("rehearsal-dir", "", "new absolute directory for a scripted test fixture's copy. Opens and edits it in -other")
+	preview       = flag.String("preview", "", "optional new path for the final PNG")
+	impactPreview = flag.String("impact-preview", "", "with -revision-scene, new PNG path for the cross-comp comparison")
+	motionPreview = flag.String("motion-preview", "", "with -revision-scene, new PNG path for the motion review sheet")
+	revisionScene = flag.Bool("revision-scene", false, "create the two-title review scene using a fixed setup script in the disposable project")
+	jsxExamples   = flag.Bool("jsx-examples", false, "combine and run the bundled JSX examples in the disposable project")
 )
 
 type obj = map[string]any
 
 func TestAfterEffects(t *testing.T) {
-	if *session == "" && *server == "" {
+	if (*impactPreview != "" || *motionPreview != "") && !*revisionScene {
+		t.Fatal("impact and motion previews require -revision-scene")
+	}
+	if *session == "" && *server == "" && !*revisionScene && !*jsxExamples && *rehearsalDir == "" {
 		t.Skip("real AE requires -server and -session")
 	}
 	if *server == "" || *session == "" || *other == *session {
 		t.Fatal("specify a server and unique test sessions")
 	}
+	if *rehearsalDir != "" {
+		if _, err := os.Stat(*rehearsalDir); *other == "" || !filepath.IsAbs(*rehearsalDir) || !os.IsNotExist(err) {
+			t.Fatal("rehearsal requires -other and a fresh absolute output directory")
+		}
+	}
 	ctx := t.Context()
+	events := make(chan *mcp.ProgressNotificationParams, 64)
 	connect := func(flags ...string) *mcp.ClientSession {
 		t.Helper()
 		cmd := exec.Command(*server, flags...)
 		cmd.Stderr = os.Stderr
-		client := mcp.NewClient(&mcp.Implementation{Name: "ae-integration", Version: "1.0"}, nil)
+		client := mcp.NewClient(&mcp.Implementation{Name: "ae-integration", Version: "1.0"}, &mcp.ClientOptions{
+			ProgressNotificationHandler: func(_ context.Context, r *mcp.ProgressNotificationClientRequest) { events <- r.Params },
+		})
 		cs, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -58,7 +76,7 @@ func TestAfterEffects(t *testing.T) {
 			t.Fatalf("default mode exposed %s", tool.Name)
 		}
 	}
-	cs := connect("--allow-edits")
+	cs := connect("--allow-edits", "--receipt-dir", t.TempDir())
 	for tool, err := range cs.Tools(ctx, nil) {
 		if err != nil {
 			t.Fatal(err)
@@ -109,8 +127,9 @@ func TestAfterEffects(t *testing.T) {
 		}
 		return p["project"].(string)
 	}
+	var destination string
 	if *other != "" {
-		blank(*other)
+		destination = blank(*other)
 	}
 	project := blank(*session)
 	run := func(name string, args obj) obj {
@@ -136,7 +155,33 @@ func TestAfterEffects(t *testing.T) {
 		{"layerId": first, "text": "YUELI", "name": "标题 🎬", "opacityKeys": []obj{{"time": 0, "value": 0}, {"time": 1, "value": 100}}},
 		{"layerId": second, "visible": false, "position": obj{"x": 250, "y": 120}},
 	}})
-	run("edit_layers", obj{"compId": comp, "changes": []obj{{"layerId": first, "text": "YUELI FX", "fitText": true}}})
+	scope := obj{"layerIds": []any{first}, "properties": []string{"sourceText", "opacity.keys"}}
+	snapshot := run("context", obj{"compId": comp, "observe": scope})["snapshot"].(obj)
+	rows := snapshot["rows"].([]any)
+	if len(rows) != 2 || rows[0].(obj)["value"] != "YUELI" || len(rows[1].(obj)["keys"].([]any)) != 2 {
+		t.Fatal(snapshot)
+	}
+	base := run("preview", obj{"compId": comp, "times": []float64{0, .5, 1}, "maxEdge": 480, "remember": true, "output": "sheet"})
+	scope["expected"] = []obj{{"layerId": first, "property": "sourceText", "value": "YUELI"}}
+	const id = "0123456789abcdef0123456789abcdef"
+	edit := obj{"compId": comp, "requestId": id, "ifRenderStamp": base["renderStamp"], "observe": scope,
+		"changes": []obj{{"layerId": first, "text": "YUELI FX", "fitText": true}}}
+	result := run("edit_layers", edit)
+	changed, unchanged := result["changes"].([]any), result["unchanged"].([]any)
+	if len(changed) != 1 || changed[0].(obj)["property"] != "sourceText" || len(unchanged) != 1 || unchanged[0].(obj)["property"] != "opacity.keys" {
+		t.Fatal(result)
+	}
+	ack := invoke(cs, "script_receipt", obj{"requestId": id, "acknowledge": true}, false)
+	if ack["status"] != "succeeded" || run("edit_layers", edit)["acknowledged"] != true {
+		t.Fatal("write lost after acknowledging")
+	}
+	diff := run("compare_frame", obj{"compId": comp, "referenceId": base["referenceId"], "regions": []obj{{"bounds": []int{0, 0, 960, 540}}}})
+	frames := diff["frames"].([]any)
+	if diff["complete"] != true || diff["needsReview"] != false || len(frames) != 3 ||
+		frames[0].(obj)["changeFromReference"].(obj)["changedPixels"] != json.Number("0") ||
+		frames[2].(obj)["changeFromReference"].(obj)["changedPixels"] == json.Number("0") {
+		t.Fatal(diff)
+	}
 	invoke(cs, "edit_layers", obj{"project": project, "compId": comp, "changes": []obj{{"layerId": first, "opacity": 50}}}, true)
 	after := layers()
 	a, b := after[1].(obj), after[0].(obj)
@@ -174,19 +219,64 @@ func TestAfterEffects(t *testing.T) {
 	if start != 0 || end == 0 {
 		t.Fatalf("expected fade from transparent to visible, got %d and %d visible pixels", start, end)
 	}
-	if *other != "" {
-		blank(*other)
+	finalPreview := imageBytes
+	checkPerformance(t, ro, events, project, comp, second, run)
+	if *jsxExamples {
+		setup := connect("--allow-edits", "--allow-scripts", "--script-dir", t.TempDir())
+		checkExamples(t, setup, ro, project, invoke)
+	}
+	if *revisionScene {
+		setup := connect("--allow-edits", "--allow-scripts", "--script-dir", t.TempDir(), "--receipt-dir", t.TempDir())
+		checkTimeline(t, func(source string) string {
+			return invoke(setup, "execute_script", obj{"project": project, "source": source}, false)["result"].(string)
+		}, run)
+		drivers := invoke(setup, "execute_script", obj{"project": project, "source": impactFixture}, false)
+		checkImpact(t, drivers["result"].(string), run)
+		if *impactPreview != "" {
+			writePreview(t, *impactPreview, imageBytes)
+		}
+		clip := invoke(setup, "execute_script", obj{"project": project, "source": motionFixture}, false)
+		checkMotion(t, clip["result"].(string), run, func() {
+			if *motionPreview != "" {
+				writePreview(t, *motionPreview, imageBytes)
+			}
+		})
+		created := invoke(setup, "execute_script", obj{"project": project, "source": reviewFixture}, false)
+		checkRevisionScene(t, created["result"].(string), func(name string, args obj, wantError bool) obj {
+			if name == "project" {
+				args["session"] = *session
+			} else {
+				args["project"] = project
+			}
+			return invoke(cs, name, args, wantError)
+		})
+	}
+	if *other != "" && blank(*other) != destination {
+		t.Fatal("the second test project changed")
+	}
+	if *rehearsalDir != "" {
+		setup := connect("--allow-edits", "--allow-scripts", "--script-dir", t.TempDir())
+		created := invoke(setup, "execute_script", obj{"project": project, "source": rehearsalFixture}, false)
+		reviewer := connect("--allow-edits", "--project-dir", *rehearsalDir, "--receipt-dir", t.TempDir())
+		checkRehearsal(t, project, destination, created["result"].(string), func(name string, args obj, wantError bool) obj {
+			return invoke(reviewer, name, args, wantError)
+		})
 	}
 	if *preview != "" {
-		f, err := os.OpenFile(*preview, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = f.Write(imageBytes); err != nil {
-			t.Error(err)
-		}
-		if err = f.Close(); err != nil {
-			t.Fatal(err)
-		}
+		writePreview(t, *preview, finalPreview)
+	}
+}
+
+func writePreview(t *testing.T, path string, data []byte) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.Write(data); err != nil {
+		t.Error(err)
+	}
+	if err = f.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

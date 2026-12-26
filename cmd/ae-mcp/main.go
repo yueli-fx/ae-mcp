@@ -33,11 +33,11 @@ func run() error {
 	flag.BoolVar(&doctor, "doctor", false, "list plugin instances and exit; with -pid also read that project")
 	flag.IntVar(&backend.PID, "pid", 0, "restrict sessions to one After Effects process")
 	flag.DurationVar(&backend.Timeout, "timeout", 20*time.Second, "deadline for one plugin operation; never replays timed-out writes")
-	flag.BoolVar(&opts.Edit, "allow-edits", false, "expose native composition and layer edits")
-	flag.BoolVar(&opts.Scripts, "allow-scripts", false, "also allow unrestricted ExtendScript execution (requires -allow-edits)")
+	flag.BoolVar(&opts.Edit, "allow-edits", false, "enable guarded layer edits and native creation tools")
+	flag.BoolVar(&opts.Scripts, "allow-scripts", false, "replace the two native creation tools with unrestricted ExtendScript execution (requires --allow-edits)")
 	flag.StringVar(&opts.ScriptDir, "script-dir", "", "absolute directory to retain all submitted scripts, even on failure")
-	flag.StringVar(&opts.ReceiptDir, "receipt-dir", "", "absolute directory for recoverable script results (requires --allow-scripts)")
-	flag.StringVar(&opts.ProjectDir, "project-dir", "", "absolute workspace for Backups and restored Projects (requires --allow-edits)")
+	flag.StringVar(&opts.ReceiptDir, "receipt-dir", "", "absolute directory for durable edit and script results (requires --allow-edits)")
+	flag.StringVar(&opts.ProjectDir, "project-dir", "", "absolute workspace for Backups, Projects and Rehearsals (requires --allow-edits)")
 	flag.Parse()
 	if flag.NArg() != 0 || backend.Timeout <= 0 || backend.PID < 0 {
 		return errors.New("invalid options, see --help")
@@ -68,8 +68,8 @@ func run() error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{"session": list[0], "pluginVersion": r.Data["pluginVersion"], "itemCount": r.Data["itemCount"]})
 	}
-	if opts.ReceiptDir != "" && (!opts.Scripts || !filepath.IsAbs(opts.ReceiptDir)) {
-		return errors.New("--receipt-dir requires --allow-scripts and an absolute path")
+	if opts.ReceiptDir != "" && (!opts.Edit || !filepath.IsAbs(opts.ReceiptDir)) {
+		return errors.New("--receipt-dir requires --allow-edits and an absolute path")
 	}
 	if opts.ProjectDir != "" && (!opts.Edit || !filepath.IsAbs(opts.ProjectDir)) {
 		return errors.New("--project-dir requires --allow-edits and an absolute path")

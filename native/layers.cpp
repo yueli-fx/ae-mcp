@@ -1,5 +1,6 @@
 #include "host.hpp"
 #include <algorithm>
+#include <cmath>
 #include <set>
 #include <utility>
 
@@ -35,6 +36,11 @@ public:
         AE(host.keys->AEGP_GetStreamNumKFs(ref, &keys));
         return keys;
     }
+    A_Time keyTime(A_long index) {
+        A_Time time{};
+        AE(host.keys->AEGP_GetKeyframeTime(ref, index, AEGP_LTimeMode_CompTime, &time));
+        return time;
+    }
     bool expression() {
         A_Boolean enabled{};
         AE(host.streams->AEGP_GetExpressionState(host.id, ref, &enabled));
@@ -47,12 +53,9 @@ public:
         auto& info = layer["animation"][key];
         if (expr) info["expression"] = true;
         if (n > 0) {
-            A_Time first{}, last{};
-            AE(host.keys->AEGP_GetKeyframeTime(ref, 0, AEGP_LTimeMode_CompTime, &first));
-            AE(host.keys->AEGP_GetKeyframeTime(ref, n - 1, AEGP_LTimeMode_CompTime, &last));
             info["keys"] = n;
-            info["start"] = seconds(first);
-            info["end"] = seconds(last);
+            info["start"] = seconds(keyTime(0));
+            info["end"] = seconds(keyTime(n - 1));
         }
     }
     void requireWritable(bool keyframes) {
@@ -186,7 +189,66 @@ A_long Host::layerID(AEGP_LayerH handle) {
     return value;
 }
 
-Json Host::layers(const Comp& c, const Json& args, bool focus) {
+// Layer boundaries are temporal evidence, never a claim that a particular
+// layer caused a pixel change. Read key times, not expression-driven values.
+Json Host::motionCues(const Comp& c, const Json& args) {
+    const auto stamp = renderStamp();
+    const auto first = integer(args.at("firstFrame"), 0, INT32_MAX);
+    const auto last = integer(args.at("lastFrame"), first, INT32_MAX);
+    if (last - first < 2 || last - first >= 96) throw std::runtime_error("Choose 3 to 96 consecutive frames.");
+    sampleTime(c, {{"frame", last}}); // Reject invalid ranges before the first render.
+    const auto step = seconds(c.frameDuration);
+    const auto wanted = args.contains("layerId") ? integer(args.at("layerId"), 1, INT32_MAX) : 0;
+    Json cues = Json::array();
+    int keysLeft = 8192;
+    bool limited = !wanted && c.count > 1024;
+    const A_long count = wanted ? 1 : std::min<A_long>(c.count, 1024);
+    for (A_long i = 0; i < count; ++i) {
+        if (cues.size() >= 2048) { limited = true; break; }
+        AEGP_LayerH h{};
+        if (wanted) {
+            AE(layer->AEGP_GetLayerFromLayerID(c.handle, wanted, &h));
+            if (!h || layerID(h) != wanted) throw std::runtime_error("Layer not found in this composition.");
+        } else {
+            AE(layer->AEGP_GetCompLayerByIndex(c.handle, i, &h));
+        }
+        AEGP_LayerFlags flags{};
+        AE(layer->AEGP_GetLayerFlags(h, &flags));
+        if (!(flags & AEGP_LayerFlag_VIDEO_ACTIVE) || (flags & AEGP_LayerFlag_NULL_LAYER)) continue;
+        A_Time start{}, duration{};
+        AE(layer->AEGP_GetLayerInPoint(h, AEGP_LTimeMode_CompTime, &start));
+        AE(layer->AEGP_GetLayerDuration(h, AEGP_LTimeMode_CompTime, &duration));
+        const auto begin = seconds(start), end = begin + seconds(duration);
+        if (end < (first - 1) * step || begin > last * step + 1e-9) continue;
+        const auto lid = layerID(h);
+        auto add = [&](double t, const char* kind) {
+            // The first sample at or after a subframe event. The out point
+            // belongs to the first excluded frame, not the last visible one.
+            const auto frame = std::ceil((t - 1e-9) / step);
+            if (frame < first || frame > last) return;
+            if (cues.size() >= 2048) { limited = true; return; }
+            cues.push_back({{"frameIndex", static_cast<int>(frame)}, {"time", t},
+                            {"layerId", lid}, {"kind", kind}});
+        };
+        add(begin, "in");
+        add(end, "out");
+        A_Boolean legal{};
+        AE(streams->AEGP_IsStreamLegal(h, AEGP_LayerStream_OPACITY, &legal));
+        if (!legal) continue;
+        Property opacity(*this, h, AEGP_LayerStream_OPACITY);
+        const auto n = opacity.count();
+        for (int k = 0; k < n; ++k) {
+            if (!keysLeft || cues.size() >= 2048) { limited = true; break; }
+            --keysLeft;
+            add(seconds(opacity.keyTime(k)), "opacityKey");
+        }
+    }
+    if (stamp != renderStamp()) throw std::runtime_error("Project changed during motion inspection.");
+    return {{"compId", c.id}, {"layerId", wanted}, {"frameDuration", timeJSON(c.frameDuration)},
+            {"renderStamp", stamp}, {"cues", std::move(cues)}, {"limited", limited}};
+}
+
+Json Host::layers(const Comp& c, const Json& args, bool focus, bool track) {
     // Keep comp.time at the actual playhead. Read every stream and its
     // transform at the same sample as the rendered frame, without seeking.
     const auto at = focus && args.contains("time") ? sampleTime(c, args) : c.now;
@@ -264,13 +326,13 @@ Json Host::layers(const Comp& c, const Json& args, bool focus) {
                     {"is3D", bool(flags & AEGP_LayerFlag_LAYER_IS_3D)},
                     {"in", seconds(in)}, {"out", seconds(in) + seconds(duration)}};
         if (parent) row["parentId"] = layerID(parent);
-        if (focus && (flags & AEGP_LayerFlag_SOLO)) row["solo"] = true;
-        if (focus && type != AEGP_ObjectType_CAMERA && type != AEGP_ObjectType_LIGHT) {
+        if ((focus || track) && (flags & AEGP_LayerFlag_SOLO)) row["solo"] = true;
+        if ((focus || track) && type != AEGP_ObjectType_CAMERA && type != AEGP_ObjectType_LIGHT) {
             A_long effectCount{};
             AE(effects->AEGP_GetLayerNumEffects(h, &effectCount));
             if (effectCount) row["effectCount"] = effectCount;
         }
-        if (focus && type == AEGP_ObjectType_AV) {
+        if ((focus || track) && type == AEGP_ObjectType_AV) {
             AEGP_ItemH sourceItem{};
             AE(layer->AEGP_GetLayerSourceItem(h, &sourceItem));
             if (sourceItem) {
@@ -342,7 +404,7 @@ Json Host::layers(const Comp& c, const Json& args, bool focus) {
             if (flags & AEGP_LayerFlag_LAYER_IS_3D) row["position"].push_back(v.three_d.z);
             if (focus) Property(*this, h, AEGP_LayerStream_POSITION).describePosition(row);
         }
-        if (type == AEGP_ObjectType_TEXT || focus) {
+        if (type == AEGP_ObjectType_TEXT || focus || track) {
             for (auto stream : {AEGP_LayerStream_ANCHORPOINT, AEGP_LayerStream_SCALE}) {
                 AE(streams->AEGP_IsStreamLegal(h, stream, &legal));
                 if (!legal) continue;
@@ -356,7 +418,7 @@ Json Host::layers(const Comp& c, const Json& args, bool focus) {
                 if (focus) Property(*this, h, stream).animation(key, row);
             }
         }
-        if (focus) {
+        if (focus || track) {
             AE(streams->AEGP_IsStreamLegal(h, AEGP_LayerStream_ROTATION, &legal));
             if (legal) {
                 Property rotation(*this, h, AEGP_LayerStream_ROTATION);
@@ -391,13 +453,13 @@ Json Host::addText(const Comp& c, const Json& args) {
     });
 }
 
-Json Host::edit(const Comp& c, const Json& args) {
-    const auto& changes = args.at("changes");
+std::vector<AEGP_LayerH> Host::preflight(const Comp& c, const Json& changes, Json& progress) {
     if (!changes.is_array() || changes.empty() || changes.size() > 200)
         throw std::runtime_error("Provide 1–200 layer changes.");
     std::vector<AEGP_LayerH> targets;
     std::set<int> ids;
     for (const auto& edit : changes) {
+        progress["index"] = targets.size();
         int lid = integer(edit.at("layerId"), 1, INT32_MAX);
         if (!ids.insert(lid).second) throw std::runtime_error("Duplicate layer ID in one edit.");
         AEGP_LayerH h{};
@@ -439,21 +501,32 @@ Json Host::edit(const Comp& c, const Json& args) {
             if (animate) {
                 const auto& keysIn = edit.at("opacityKeys");
                 if (!keysIn.is_array() || keysIn.empty()) throw std::runtime_error("Missing opacity keys.");
-                A_long last = -1;
+                double last = -1;
                 for (const auto& key : keysIn) {
-                    auto t = asTime(number(key.at("time"), 0, seconds(c.duration)));
-                    if (t.value <= last) throw std::runtime_error("Key times must be strictly increasing.");
-                    last = t.value;
+                    auto t = compTime(c, number(key.at("time"), 0, seconds(c.duration)));
+                    if (seconds(t) <= last) throw std::runtime_error("Key times must be strictly increasing.");
+                    last = seconds(t);
                     number(key.at("value"), 0, 100);
                 }
             } else number(edit.at("opacity"), 0, 100);
         }
         targets.push_back(h);
     }
+    progress.erase("index");
+    return targets;
+}
+
+Json Host::edit(const Comp& c, const Json& args, Json& progress) {
+    const auto& changes = args.at("changes");
+    const auto targets = preflight(c, changes, progress);
     return change("AE MCP: Edit layers", [&] {
+        std::set<int> ids;
         for (size_t i = 0; i < changes.size(); ++i) {
+            progress["index"] = i;
             auto h = targets[i];
             const auto& edit = changes[i];
+            ids.insert(edit.at("layerId").get<int>());
+            progress["writing"] = true;
             if (edit.contains("text"))
                 Property(*this, h, AEGP_LayerStream_SOURCE_TEXT).setContent(c.now, sourceText(edit.at("text")));
             if (edit.value("fitText", false)) fitText(*this, c, h);
@@ -469,10 +542,12 @@ Json Host::edit(const Comp& c, const Json& args) {
             if (edit.contains("opacityKeys")) {
                 Property prop(*this, h, AEGP_LayerStream_OPACITY);
                 for (const auto& key : edit.at("opacityKeys")) {
-                    auto t = asTime(key.at("time").get<double>());
+                    auto t = compTime(c, key.at("time").get<double>());
                     prop.setOpacity(key.at("value").get<double>(), &t);
                 }
             }
+            progress["completed"] = i + 1;
+            progress.erase("index");
         }
         return Json{{"compId", c.id}, {"editedLayerIds", ids}};
     });

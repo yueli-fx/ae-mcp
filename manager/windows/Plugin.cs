@@ -19,18 +19,17 @@ namespace Yueli.AEMCP
         private static readonly string Expected = Hash(Payload);
         internal readonly string Exe, Name, Support;
         internal readonly bool Tested;
-        private readonly string directory, target, previous, backups;
-        private string installed, bridge;
+        private readonly string directory, target, backups;
+        private string installed;
         internal bool Running { get; private set; }
         internal string Problem { get; private set; }
         internal bool Present { get { return installed != null; } }
-        internal bool Current { get { return Problem == null && installed == Expected && bridge == null; } }
+        internal bool Current { get { return Problem == null && installed == Expected; } }
         internal string Status
         {
             get
             {
                 if (Problem != null) return "无法检查";
-                if (bridge != null) return "需迁移";
                 if (!Present) return "未安装";
                 return Current ? "已安装" : "需更新";
             }
@@ -70,10 +69,8 @@ namespace Yueli.AEMCP
             Name = info.ProductName.Replace("Adobe ", "");
             Tested = new[] { 17, 18, 22, 23, 24, 25 }.Contains(info.FileMajorPart);
             Support = Path.GetDirectoryName(Exe);
-            var plugins = Path.Combine(Support, "Plug-ins");
-            directory = Path.Combine(plugins, "YueliAEMCP");
+            directory = Path.Combine(Support, "Plug-ins", "YueliAEMCP");
             target = Path.Combine(directory, FileName);
-            previous = Path.Combine(plugins, "YomiFX", "YomiFXBridge.aex");
             backups = Path.Combine(Support, "Yueli-AE-MCP-Backups");
             Read();
         }
@@ -125,33 +122,31 @@ namespace Yueli.AEMCP
 
         internal void Read()
         {
-            Problem = installed = bridge = null;
+            Problem = installed = null;
             Running = false;
             try
             {
                 CheckPath(Exe);
                 CheckPath(target);
-                CheckPath(previous);
                 CheckPath(backups);
                 if (!File.Exists(Exe) || !Directory.Exists(Path.Combine(Support, "Plug-ins")))
                     throw new IOException("找不到 AfterFX.exe 或 Plug-ins，请检查 AE 安装目录。");
                 Running = IsRunning();
-                if (File.Exists(target)) installed = Identify(target, "Yueli AE MCP");
-                if (File.Exists(previous)) bridge = Identify(previous, "YomiFX Bridge");
+                if (File.Exists(target)) installed = Identify(target);
             }
             catch (Exception ex) { Problem = Explain(ex); }
         }
 
-        private static string Identify(string path, string title)
+        private static string Identify(string path)
         {
             var unknown = new IOException("同名文件无法识别，未改动。请检查 " + path);
             if (new FileInfo(path).Length > 64 * 1024 * 1024) throw unknown;
             var bytes = File.ReadAllBytes(path);
             var hash = Hash(bytes);
-            if (hash == Expected && title == "Yueli AE MCP") return hash;
+            if (hash == Expected) return hash;
             var content = Encoding.ASCII.GetString(bytes);
-            if (!content.StartsWith("MZ", StringComparison.Ordinal) || !content.Contains(Path.GetFileName(path)) ||
-                !content.Contains(title) || !content.Contains("EntryPointFunc")) throw unknown;
+            if (!content.StartsWith("MZ", StringComparison.Ordinal) || !content.Contains(FileName) ||
+                !content.Contains("Yueli AE MCP") || !content.Contains("EntryPointFunc")) throw unknown;
             return hash;
         }
 
@@ -169,11 +164,11 @@ namespace Yueli.AEMCP
 
         internal string Apply(bool uninstall)
         {
-            string prior = installed, oldBridge = bridge;
+            string prior = installed;
             Read();
             if (Problem != null) throw new IOException(Problem);
             if (Running) throw new IOException("请先保存工程并关闭此版本的 AE，再刷新。");
-            if (prior != installed || oldBridge != bridge)
+            if (prior != installed)
                 throw new IOException("插件已被其他程序更改，请刷新后重新选择。");
             if (!Eligible(uninstall)) return uninstall ? "未安装" : "已是当前版本";
             if (uninstall)
@@ -186,7 +181,6 @@ namespace Yueli.AEMCP
             if (Problem != null || (uninstall ? Present : !Current))
                 throw new IOException(Problem ?? "插件状态未更新，请检查目录权限并刷新。");
             if (uninstall) return "已卸载";
-            if (oldBridge != null) return "已迁移并备份";
             return prior == null ? "安装成功" : "已更新并备份";
         }
 
@@ -194,29 +188,19 @@ namespace Yueli.AEMCP
         {
             var id = Guid.NewGuid().ToString("N");
             var backup = Path.Combine(backups, id);
-            var oldBridge = Path.Combine(backup, "YomiFXBridge.aex");
             var stage = Path.Combine(directory, id + ".tmp");
             Directory.CreateDirectory(directory);
-            if (Present || bridge != null) Directory.CreateDirectory(backup);
             try
             {
-                if (installed != Expected)
+                using (var stream = new FileStream(stage, FileMode.CreateNew, FileAccess.Write))
+                    stream.Write(Payload, 0, Payload.Length);
+                if (Hash(File.ReadAllBytes(stage)) != Expected) throw new IOException("写入的插件不完整，请检查可用空间。");
+                if (Present)
                 {
-                    using (var stream = new FileStream(stage, FileMode.CreateNew, FileAccess.Write))
-                        stream.Write(Payload, 0, Payload.Length);
-                    if (Hash(File.ReadAllBytes(stage)) != Expected) throw new IOException("写入的插件不完整，请检查可用空间。");
+                    Directory.CreateDirectory(backup);
+                    File.Replace(stage, target, Path.Combine(backup, FileName));
                 }
-                if (bridge != null) File.Move(previous, oldBridge);
-                try
-                {
-                    if (!Present) File.Move(stage, target);
-                    else if (installed != Expected) File.Replace(stage, target, Path.Combine(backup, FileName));
-                }
-                catch
-                {
-                    if (bridge != null) File.Move(oldBridge, previous);
-                    throw;
-                }
+                else File.Move(stage, target);
             }
             finally { if (File.Exists(stage)) File.Delete(stage); }
         }
